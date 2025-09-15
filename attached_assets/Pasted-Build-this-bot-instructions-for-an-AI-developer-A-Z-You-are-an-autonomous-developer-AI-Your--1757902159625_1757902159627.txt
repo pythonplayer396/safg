@@ -1,0 +1,620 @@
+Build this bot — instructions for an AI developer (A → Z)
+
+You are an autonomous developer AI. Your job: implement CarryServiceBot exactly as specified. Follow this document step-by-step and produce runnable code, tests, and deployment artifacts. Do not ask for clarification — make reasonable assumptions when needed and document them. Deliverables: working bot (Node.js + discord.js v14+), database models, commands, interaction handlers, tests, README, and one-click deploy instructions for Heroku / Fly / Docker.
+
+1. Mission & high-level requirements (what you must build)
+
+A Discord bot called CarryServiceBot that:
+
+Creates ticket channels for Dungeon and Slayer carries.
+
+Lets carriers claim tickets, submit completed runs, and request manager approval.
+
+Managers approve/decline runs; approvals add points to carriers.
+
+Persist configuration, tickets, approvals, points, transcripts.
+
+Expose /carrysetup and /cpoints slash commands (and a panel message with buttons).
+
+Use discord.js v14+. Use MongoDB (mongoose) for storage.
+
+Production ready: permission checks, audit logs, input validation, concurrency handling, and unit tests for point-calculation.
+
+Keep UX clean: styled embeds, clear buttons, modals, and forms.
+
+2. Environment & boilerplate (setup you must create)
+
+Create a repository with this structure:
+
+/ (repo root)
+├─ src/
+│  ├─ commands/
+│  │  ├─ carrysetup.js
+│  │  └─ cpoints.js
+│  ├─ interactions/
+│  │  ├─ buttons.js
+│  │  ├─ modals.js
+│  │  └─ selectMenus.js
+│  ├─ services/
+│  │  ├─ ticketService.js
+│  │  ├─ approvalService.js
+│  │  └─ pointsService.js
+│  ├─ models/
+│  │  ├─ Config.js
+│  │  ├─ Ticket.js
+│  │  ├─ Request.js
+│  │  ├─ Points.js
+│  │  └─ Transcript.js
+│  ├─ utils/
+│  │  ├─ embeds.js
+│  │  ├─ validators.js
+│  │  └─ logger.js
+│  └─ index.js
+├─ tests/
+│  └─ points.test.js
+├─ .env.example
+├─ package.json
+└─ README.md
+
+
+Create .env.example with:
+
+DISCORD_TOKEN=
+MONGO_URI=
+CLIENT_ID=        # Bot application client id (for command registration)
+GUILD_ID=         # (optional during dev)
+LOG_LEVEL=info
+
+
+package.json dependencies:
+
+discord.js
+
+@discordjs/builders (or use discord.js built-in)
+
+mongoose
+
+dotenv
+
+winston (logger)
+
+jest (for tests)
+
+3. Data model — exact mongoose schemas (implement these files)
+
+Create models with these fields:
+
+src/models/Config.js
+const ConfigSchema = new Schema({
+  guildId: { type: String, required: true, unique: true },
+  botAccessRoleId: String,
+  carrierRoleId: String,
+  dungeonCategoryId: String,
+  slayerCategoryId: String,
+  approvalRequestChannelId: String,
+  approvedChannelId: String,
+  declinedChannelId: String,
+  transcriptChannelId: String,
+  managerRoleId: String,
+  panelMessageId: String, // message id where ticket panel is posted
+  createdAt: Date,
+  updatedAt: Date
+});
+
+src/models/Ticket.js
+TicketSchema = new Schema({
+  ticketId: String,
+  guildId: String,
+  channelId: String,
+  requesterId: String,
+  claimerId: { type: String, default: null },
+  type: { type: String, enum: ['dungeon','slayer'] },
+  details: Object, // { ign, floor/slayer, tier, quantity, notes }
+  status: { type: String, enum: ['open','claimed','pending_approval','approved','declined','closed'], default: 'open' },
+  createdAt: Date, updatedAt: Date
+});
+
+src/models/Request.js (approval requests)
+RequestSchema = new Schema({
+  requestId: String,
+  guildId: String,
+  ticketId: String,
+  claimerId: String,
+  requesterId: String,
+  details: Object, // repeated snapshot
+  pointsToAward: Number,
+  proofUrls: [String],
+  status: { type: String, enum: ['pending','approved','declined'], default: 'pending' },
+  managerId: String,
+  managerReason: String,
+  createdAt: Date, updatedAt: Date
+});
+
+src/models/Points.js
+PointsSchema = new Schema({
+  guildId: String,
+  userId: String,
+  pointsDungeon: { type: Number, default: 0 },
+  pointsSlayer: { type: Number, default: 0 },
+  pointsTotal: { type: Number, default: 0 },
+  approvedCount: { type: Number, default: 0 },
+  lastUpdated: Date
+});
+
+src/models/Transcript.js
+TranscriptSchema = new Schema({
+  guildId: String,
+  ticketId: String,
+  channelId: String,
+  transcriptText: String,
+  createdAt: Date
+});
+
+4. Commands — exact behavior and responses
+/carrysetup
+
+Signature (slash):
+
+/carrysetup
+  bot_access_role: role
+  carrier_role: role
+  dungeon_category: channel
+  slayer_category: channel
+  approval_request_channel: channel
+  approved_channel: channel
+  declined_channel: channel
+  transcript_channel: channel
+  manager_role: role
+
+
+Behavior (implement in src/commands/carrysetup.js):
+
+Validate the caller has ManageGuild or has the bot_access_role in the guild.
+
+Validate each provided channel ID exists and categories are categories.
+
+Save or update the Config document for the guild.
+
+Post a Ticket Panel embed in the current channel (or a configured panel channel). Save the panelMessageId.
+
+Respond ephemerally to the admin with a confirmation embed listing saved values.
+
+If called twice, update config and edit panel message to reflect new settings.
+
+Panel embed contents (exact):
+
+Title: 🎫 Carry Service
+
+Description: short instructions (see earlier doc).
+
+Buttons:
+
+Dungeon Carry (customId: open_ticket:dungeon)
+
+Slayer Carry (customId: open_ticket:slayer)
+
+/cpoints
+
+Signature:
+
+/cpoints user: user (optional)
+
+
+Behavior:
+
+If user omitted, use interaction.user.
+
+Fetch Points document for the guild and user.
+
+Respond with an embed:
+
+Title: 📊 Carrier Points
+
+Fields:
+
+Dungeon Points
+
+Slayer Points
+
+Total Points
+
+Approved Runs count
+
+Footer: lastUpdated timestamp
+
+Edge: if no Points entry exists, return zeros.
+
+5. Interaction handlers — buttons, selects, modals (implement in src/interactions)
+
+You must support:
+
+open_ticket:dungeon and open_ticket:slayer → create ticket channel under the configured category and show modal if needed or directly post the ticket embed + form buttons.
+
+Modal ids: ticket_form:dungeon:<ticketId>, ticket_form:slayer:<ticketId>
+
+Buttons inside ticket:
+
+claim_ticket:<ticketId>
+
+carried_ticket:<ticketId>
+
+close_ticket:<ticketId>
+
+Implement the following logic:
+
+5.1 Creating the ticket channel
+
+Build channel name carry-{type}-{shortid}.
+
+Create under the configured category (dungeon or slayer).
+
+Set permission overwrites:
+
+Requester: VIEW, SEND
+
+@everyone: no VIEW
+
+Carrier role: VIEW, SEND
+
+Manager role: VIEW, SEND
+
+Bot: full
+
+Post the ticket embed (fields = submitted details).
+
+Save Ticket doc.
+
+5.2 Claim logic (claim_ticket)
+
+Use atomic DB update:
+
+Ticket.findOneAndUpdate({ ticketId, claimerId: null }, { claimerId: userId, status: 'claimed' })
+
+If update succeeded, edit ticket embed to show claimer and reply in channel that it’s claimed.
+
+If failed, show current claimer.
+
+5.3 Carried logic (carried_ticket)
+
+Only allow the claimer or members with carrier role to submit.
+
+Show modal with fields:
+
+completed_quantity (int)
+
+summary (string defaulted from ticket details, editable)
+
+proof_urls (optional)
+
+On submit:
+
+Create a Request doc with status pending and pre-calc pointsToAward.
+
+Post Approval embed to approval_request_channel with buttons:
+
+approve_request:<requestId>
+
+decline_request:<requestId>
+
+Points pre-calc: call pointsService.getPoints({type, floor/slayer,tier}) × quantity.
+
+5.4 Approval/Decline (approve_request / decline_request)
+
+Only allow manager role to click.
+
+When clicked, show modal requiring reason.
+
+If approve:
+
+Mark request status approved, set managerId, set managerReason.
+
+Update Points doc: increment pointsDungeon/pointsSlayer and total; increment approvedCount.
+
+Create an Approved log message in approved_channel showing manager, reason, points, proof.
+
+Edit ticket embed and set ticket status to approved.
+
+If decline:
+
+Mark request declined with managerId & reason.
+
+Post decline in declined_channel.
+
+Edit original ticket to mention decline and reason. Do not award points.
+
+Audit: store an audit log document (you can use Request with manager fields).
+
+6. Points calculation service — exact mapping & code contract
+
+Implement src/services/pointsService.js with function:
+
+function getUnitPoints(details) {
+  // details: { type: 'dungeon'|'slayer', floor?, isMaster?, tier?, slayerName? }
+  // returns integer points per single run
+}
+function calcTotalPoints(details, quantity) {
+  const unit = getUnitPoints(details);
+  return unit * quantity;
+}
+module.exports = { getUnitPoints, calcTotalPoints }
+
+
+Mapping hard-coded (exact):
+
+Dungeon normal floors F1–F7 mapping S and S+ as listed earlier.
+
+Master M1–M7 mapping as listed earlier.
+
+Slayers mapping exactly as in spec (Revenant Horror, Tarantula, Sven, Voidgloom, Inferno, Riftstalker).
+
+If monster/tier not found → throw validation error or return 0.
+
+Unit tests: create tests in tests/points.test.js covering multiple floors/tier combos and slayer combos including edge cases (quantity 0, unknown slayer, failed runs).
+
+7. Transcript generation & close ticket
+
+When close_ticket is clicked:
+
+Create a transcript of channel messages (last 200 messages) in chronological order as plain text (or simple HTML).
+
+Save Transcript doc and post to transcript_channel as a file attachment (text file).
+
+Edit Ticket status → closed.
+
+Lock channel permissions (remove requester send).
+
+Provide a small helper generateTranscript(channel) that returns string.
+
+8. Security & permission checks (must be enforced server-side)
+
+All actions must verify roles using stored role IDs in Config.
+
+For each interaction, fetch Config for interaction.guildId.
+
+Reject actions with an ephemeral reply if the user doesn't have permission.
+
+Validate numeric inputs (quantities) and clamp to limits: dungeon 0–10, slayer 0–20.
+
+Prevent carriers from approving their own requests: if managerId === claimerId => deny.
+
+9. Edge cases (you must implement these)
+
+Concurrent claims: only the first findOneAndUpdate with claimerId: null wins. Inform losers of current claimer.
+
+Multiple active tickets: disallow one user opening multiple active tickets of same type; return error if they attempt.
+
+Failed runs: manager marking “failed” should set request as declined or approved with 0 points, per manager choice. Clarify in approval modal with dropdown Approve and award, Approve — 0 points (failed) or Decline.
+
+Auto-approval (optional): implement a config flag later if desired — mark as future enhancement.
+
+Missing config: if /carrysetup not run, bot should show helpful error and guide admins to run setup.
+
+10. Logging & monitoring
+
+Use winston to log actions: info for normal flows, error for exceptions.
+
+Persist critical events to DB audit logs: claims, submissions, approvals, declines, point awards.
+
+Add basic metrics endpoints (optional) or expose logs to console.
+
+11. Tests and QA (must be included)
+
+Unit tests for pointsService.getUnitPoints and calcTotalPoints with Jest.
+
+Integration tests (best-effort): simulate events by calling interaction handlers with mocked Discord objects (use jest mocks).
+
+Manual QA checklist:
+
+Setup command stores config and posts panel.
+
+Ticket creation builds channel with correct permissions.
+
+Claim flow handles concurrency.
+
+Carried submission posts to approval channel with correct points.
+
+Manager approve increments Points doc.
+
+/cpoints returns accurate values.
+
+12. Deployment instructions (deliverable)
+
+Provide a README.md with:
+
+How to set up Discord application and copy token & client id.
+
+How to fill .env.
+
+npm install, npm run build (if transpile) and npm start.
+
+Procfile for Heroku: web: node src/index.js
+
+Dockerfile example:
+
+FROM node:18
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci --only=production
+COPY . .
+CMD ["node","src/index.js"]
+
+
+Example MongoDB Atlas connection steps.
+
+13. Code snippets — starter skeletons (copy-paste)
+src/index.js (skeleton)
+require('dotenv').config();
+const { Client, GatewayIntentBits, Collection } = require('discord.js');
+const mongoose = require('mongoose');
+const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent] });
+
+// register commands on startup (use rest)
+async function init() {
+  await mongoose.connect(process.env.MONGO_URI);
+  // register slash commands
+  // load handlers, login
+  client.login(process.env.DISCORD_TOKEN);
+}
+
+client.on('interactionCreate', async (interaction) => {
+  if (interaction.isChatInputCommand()) {
+    // route to commands
+  } else if (interaction.isButton()) {
+    // route to buttons handler
+  } else if (interaction.isModalSubmit()) {
+    // route to modal handler
+  }
+});
+
+init().catch(console.error);
+
+Example of atomic claim update (use in claim handler)
+const updated = await Ticket.findOneAndUpdate(
+  { ticketId: ticketId, claimerId: null },
+  { claimerId: userId, status: 'claimed', updatedAt: new Date() },
+  { new: true }
+);
+if (!updated) {
+  // someone else claimed it
+  const current = await Ticket.findOne({ ticketId });
+  return interaction.reply({ content: `Already claimed by <@${current.claimerId}>`, ephemeral: true });
+}
+
+14. Deliverable checklist (what to produce)
+
+For each guild this AI builds/deploys, produce:
+
+Full repo (structure above) with code.
+
+README with all steps to install & deploy.
+
+Running commands for register slash commands.
+
+Unit tests and test results.
+
+Example environment file .env.example.
+
+Example data export JSON (sample Config, Ticket, Points).
+
+One-line deploy instructions for Docker.
+
+15. Implementation timeline & priorities (what to implement first)
+
+Do tasks in this order (each task must be a commit with tests where applicable):
+
+Project skeleton, env, basic index.js and logger.
+
+Mongoose models and DB connection.
+
+pointsService + unit tests.
+
+Commands: /carrysetup and /cpoints implement + register commands.
+
+Ticket panel posting and open ticket handlers.
+
+Ticket channel creation, modal forms for Dungeon/Slayer.
+
+Claim flow (atomic update).
+
+Carried submission → create Request and post approval embed.
+
+Approval/decline handlers → apply points & logs.
+
+Transcript generation and close channel.
+
+Integrations, error handling, and tests.
+
+16. UX text — exact embed templates & modal labels (copy-paste)
+
+Panel embed
+
+Title: 🎫 Carry Service
+
+Description:
+
+Need help with Slayer or Dungeon carries? Create a ticket to purchase a carry!
+
+Select the category below and fill the required form.
+
+
+Buttons:
+
+Label Dungeon Carry (customId: open_ticket:dungeon, style: Primary)
+
+Label Slayer Carry (customId: open_ticket:slayer, style: Primary)
+
+Ticket embed
+Fields:
+
+Requester: @{requester}
+
+IGN: {ign}
+
+Floor / Slayer: {floorOrSlayer}
+
+Tier: {tier}
+
+Quantity: {quantity}
+
+Notes: {notes}
+Footer: Buttons: Claim — Carried — Close
+
+Approval embed (to approval channel)
+
+Title: 📥 Carry Approval Request
+
+Description:
+
+Ticket: {ticketId}
+Carrier: <@{claimerId}>
+Requester: <@{requesterId}>
+Details: {summary}
+Points to award: {pointsToAward}
+Proof: {proofUrls}
+
+
+Buttons:
+
+Approve (approve_request:{requestId})
+
+Decline (decline_request:{requestId})
+
+Modal labels
+
+Ticket Dungeon Modal: Dungeon Carry Details
+
+Field1: In-game username
+
+Field2: Which floor (F1-F7 or M1-M7)
+
+Field3: Which tier (S or S+)
+
+Field4: Quantity (0-10)
+
+Field5: Additional notes (optional)
+
+Approve Reason Modal: Approval Decision Reason
+
+Field: Enter your reason (required)
+
+17. Error handling & user messages (must be friendly & informative)
+
+If missing config: Bot needs setup. Ask an admin to run /carrysetup.
+
+If user lacks permission: You don't have permission to perform this action.
+
+On invalid input: Invalid value for {field}. Allowed: ...
+
+On concurrency fail: Could not claim — already claimed by <@id>.
+
+18. Final notes to the implementing AI
+
+Treat this spec as canonical. If you add features, document them and make them optional behind config flags.
+
+Keep code modular and testable. Write small functions with single responsibilities.
+
+Use strong validation at boundaries (modal inputs, URL validation for proofs).
+
+Use human-friendly ephemeral responses for errors and confirmations.
+
+When in doubt, pick secure defaults: require manager role for approvals, do not auto-approve anything.
